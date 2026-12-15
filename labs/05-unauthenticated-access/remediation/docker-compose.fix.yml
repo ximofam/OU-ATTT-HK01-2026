@@ -1,0 +1,6 @@
+services:
+  crapi-workshop:
+    volumes:
+      - ${LAB05_REMEDIATION_DIR}/utils/jwt.py:/app/utils/jwt.py:ro
+      - ${LAB05_REMEDIATION_DIR}/crapi_site/settings.py:/app/crapi_site/settings.py:ro
+      - ${LAB05_REMEDIATION_DIR}/crapi/shop/views.py:/app/crapi/shop/views.py:ro

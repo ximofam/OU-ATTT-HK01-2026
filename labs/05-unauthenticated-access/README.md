@@ -16,6 +16,7 @@
 
 ## Đầu ra
 
-- Hoàn thiện `REPORT.md`.
+- Hoàn thiện `REPORT.md` (gồm phân tích nguyên nhân, tác động và biện pháp khắc phục 2 lớp).
+- Bản vá thực tế 2 lớp + script bật/tắt nhanh trong `remediation/` (`remediation.sh`).
 - Bằng chứng trong `evidence/`.
-- File test chạy được và kết quả thật.
+- File test chạy được (`tests/security/test_unauthenticated_access.py`) và kết quả thật trước/sau khi vá.

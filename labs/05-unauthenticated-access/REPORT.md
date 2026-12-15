@@ -77,18 +77,52 @@ Toàn bộ ảnh chụp màn hình và bản ghi HTTP đã che kín JWT, email, 
 - **Phạm vi tác động đã chứng minh:** Bất kỳ client nào không cần tài khoản hợp lệ đều có thể gọi trực tiếp `GET /workshop/api/shop/orders/{order_id}` và nhận phản hồi `HTTP 200 OK` chứa dữ liệu đơn hàng.
 - **Giới hạn phạm vi:** Các phương thức thay đổi trạng thái đơn hàng (`POST`, `PUT`) trên cùng view vẫn có `@jwt_auth_required` nên người gọi không xác thực không thể tạo hoặc cập nhật đơn hàng; bài lab chỉ kiểm thử trên bản crAPI gốc chưa áp dụng bản vá.
 
-## 8. Biện pháp khắc phục
+## 8. Biện pháp khắc phục (Đã cài đặt & sẵn sàng kiểm chứng thực tế)
 
-- **Áp dụng xác thực tập trung (Deny-by-Default):** Chuyển cơ chế kiểm tra JWT trong `services/workshop/utils/jwt.py` thành lớp `BaseAuthentication` chuẩn của Django REST Framework và cấu hình mặc định bắt buộc đăng nhập trong `services/workshop/crapi_site/settings.py`:
-  ```python
-  REST_FRAMEWORK = {
-      "DEFAULT_AUTHENTICATION_CLASSES": ["utils.jwt.CustomJWTAuthentication"],
-      "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
-  }
-  ```
-  Chỉ gắn `@permission_classes([AllowAny])` tường minh cho các endpoint thực sự công khai (như healthcheck).
-- **Bổ sung kiểm tra xác thực tại `OrderControlView.get`:** Gắn `@jwt_auth_required` cho `OrderControlView.get` tương tự `post`, `put` và `OrderDetailsView.get` để từ chối ngay bằng `401 Unauthorized` khi request thiếu hoặc dùng JWT không hợp lệ.
-- **Cách kiểm thử lại sau khi sửa:** Chạy lại `pytest tests/security/test_unauthenticated_access.py -v`; toàn bộ 3 test case phải đạt trạng thái `PASSED` (endpoint trả đúng `401 Unauthorized` cho cả trường hợp thiếu token và token sai).
+Bản vá 2 lớp theo nguyên tắc **Phòng thủ chiều sâu (Defense-in-Depth)** đã được đóng gói hoàn chỉnh trong phạm vi thư mục [remediation/](remediation/README.md) cùng script tự động bật/tắt [remediation.sh](remediation/remediation.sh) (không chỉnh sửa mã nguồn upstream trong `.runtime/crapi/` và không sửa file dùng chung của nhóm):
+
+1. **Lớp 1 — Vá trực tiếp tại tầng View (`remediation/crapi/shop/views.py`):**
+   - Bổ sung decorator `@jwt_auth_required` cho `OrderControlView.get` (tương tự `post`, `put` và `OrderDetailsView.get`) để từ chối ngay bằng `HTTP 401 Unauthorized` khi request thiếu hoặc gửi JWT không hợp lệ.
+   - Bổ sung kiểm tra quyền sở hữu (`if user != order.user: return Response({"message": messages.RESTRICTED}, status=status.HTTP_403_FORBIDDEN)`) đồng bộ với `OrderControlView.put`, giúp phân tách rõ **`401 Unauthorized`** (chưa xác thực) và **`403 Forbidden`** (đã xác thực nhưng truy cập đơn hàng của người khác).
+   - Khai báo allowlist tường minh (`authentication_classes = []`, `permission_classes = [AllowAny]`) cho `ReturnQRCodeView` (endpoint trả ảnh QR công khai).
+
+2. **Lớp 2 — Áp dụng xác thực tập trung Deny-by-Default (`remediation/utils/jwt.py` & `remediation/crapi_site/settings.py`):**
+   - Xây dựng `CustomJWTAuthentication(BaseAuthentication)` trong `utils/jwt.py` (cài đặt `authenticate_header()` trả về `"Bearer"` để DRF luôn trả đúng `HTTP 401 Unauthorized` thay vì `403` khi thiếu token) và lớp quyền `IsJWTAuthenticated(BasePermission)` tương thích với model `crapi.user.models.User` tùy biến của crAPI (`UNAUTHENTICATED_USER = None`).
+   - Cấu hình toàn cục trong `REST_FRAMEWORK` tại `crapi_site/settings.py`:
+     ```python
+     REST_FRAMEWORK = {
+         "DEFAULT_AUTHENTICATION_CLASSES": [
+             "utils.jwt.CustomJWTAuthentication",
+         ],
+         "DEFAULT_PERMISSION_CLASSES": [
+             "utils.jwt.IsJWTAuthenticated",
+         ],
+         ...
+     }
+     ```
+   - Với cấu hình này, mọi DRF API mới tạo trong tương lai đều mặc định yêu cầu JWT hợp lệ; chỉ các endpoint thực sự công khai mới được mở ngoại lệ tường minh bằng `AllowAny`.
+
+3. **Cách áp dụng bản vá và kiểm chứng lại (Regression Verification):**
+   ```bash
+   # Khởi động nhanh các dịch vụ crAPI cần cho LAB-05 (nhẹ RAM cho máy ảo)
+   bash labs/05-unauthenticated-access/remediation/remediation.sh up-lite
+
+   # Xem khác biệt code trước và sau khi vá
+   bash labs/05-unauthenticated-access/remediation/remediation.sh diff
+
+   # Áp dụng bản vá vào container crapi-workshop
+   bash labs/05-unauthenticated-access/remediation/remediation.sh apply
+
+   # Kiểm chứng lại bằng curl (cả không token và token sai đều trả 401 Unauthorized)
+   curl -i http://127.0.0.1:8888/workshop/api/shop/orders/6
+   curl -i -H "Authorization: Bearer invalid.jwt.token" http://127.0.0.1:8888/workshop/api/shop/orders/6
+
+   # Chạy lại bộ automated security test (kỳ vọng chuyển từ 1 passed, 2 failed -> 3 passed)
+   pytest tests/security/test_unauthenticated_access.py -v --tb=short
+
+   # (Tùy chọn) Khôi phục về bản vulnerable gốc
+   bash labs/05-unauthenticated-access/remediation/remediation.sh revert
+   ```
 
 ## 9. Automated security test
 
